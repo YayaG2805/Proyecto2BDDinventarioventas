@@ -5,6 +5,9 @@
 
 -- 1. Limpieza
 
+DROP VIEW IF EXISTS vista_resumen_ventas;
+DROP VIEW IF EXISTS vista_stock_bajo;
+
 DROP TABLE IF EXISTS detalle_venta  CASCADE;
 DROP TABLE IF EXISTS venta           CASCADE;
 DROP TABLE IF EXISTS usuario         CASCADE;
@@ -13,9 +16,6 @@ DROP TABLE IF EXISTS cliente         CASCADE;
 DROP TABLE IF EXISTS producto        CASCADE;
 DROP TABLE IF EXISTS proveedor       CASCADE;
 DROP TABLE IF EXISTS categoria       CASCADE;
-
-DROP VIEW IF EXISTS vista_resumen_ventas;
-DROP VIEW IF EXISTS vista_stock_bajo;
 
 
 -- 2. Creación de tablas
