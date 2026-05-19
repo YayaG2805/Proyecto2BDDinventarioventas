@@ -129,7 +129,7 @@ INSERT INTO usuario (username, password_hash, rol, id_empleado)
 SELECT
   CASE WHEN gs = 1 THEN 'admin1' ELSE 'cajero' || gs END,
   '5d7845ac6ee7cfffafc5fe5f35cf666d',
-  CASE WHEN gs = 1 THEN 'admin' ELSE 'cajero' END,
+  CASE WHEN gs = 1 THEN 'rol_admin' ELSE 'rol_vendedor' END,
   gs
 FROM generate_series(1, 25) gs;
 

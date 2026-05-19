@@ -19,13 +19,23 @@ app.use(
 );
 app.use(
   session({
-    name: "proy2.sid",
-    secret: process.env.SESSION_SECRET || "proy2-session-secret",
+    name: "proy3.sid",
+    secret: process.env.SESSION_SECRET || "proy3-session-secret",
     resave: false,
     saveUninitialized: false,
     cookie: { httpOnly: true, sameSite: "lax" },
   }),
 );
+
+const ROLES = {
+  admin: "rol_admin",
+  gerente: "rol_gerente",
+  vendedor: "rol_vendedor",
+  bodega: "rol_bodega",
+  auditor: "rol_auditor",
+};
+
+const ALL_ROLES = Object.values(ROLES);
 
 function hashPassword(password) {
   return crypto.createHash("md5").update(password).digest("hex");
@@ -38,6 +48,19 @@ function requireAuth(req, res, next) {
   next();
 }
 
+function requireRole(...allowedRoles) {
+  return (req, res, next) => {
+    const userRole = req.session.user?.rol;
+    if (!userRole) {
+      return res.status(401).json({ error: "Debe iniciar sesion." });
+    }
+    if (!allowedRoles.includes(userRole)) {
+      return res.status(403).json({ error: "No tiene permisos para esta accion." });
+    }
+    next();
+  };
+}
+
 function handleError(res, error, message = "Ocurrio un error.") {
   console.error(error);
   res.status(500).json({ error: message });
@@ -48,7 +71,7 @@ app.get("/api/health", async (_req, res) => {
   res.json({ ok: true, dbTime: rows[0].server_time });
 });
 
-app.post("/api/auth/login", async (req, res) => {
+async function login(req, res) {
   const { username, password } = req.body;
   if (!username || !password) {
     return res.status(400).json({ error: "Ingrese usuario y contrasena." });
@@ -68,19 +91,29 @@ app.post("/api/auth/login", async (req, res) => {
 
   req.session.user = rows[0];
   res.json(rows[0]);
-});
+}
 
-app.post("/api/auth/logout", (req, res) => {
+function logout(req, res) {
   req.session.destroy(() => res.json({ ok: true }));
-});
+}
 
-app.get("/api/auth/me", (req, res) => {
+function me(req, res) {
   res.json({ user: req.session.user || null });
-});
+}
+
+app.post("/login", login);
+app.post("/logout", logout);
+app.get("/me", me);
+app.post("/api/login", login);
+app.post("/api/logout", logout);
+app.get("/api/me", me);
+app.post("/api/auth/login", login);
+app.post("/api/auth/logout", logout);
+app.get("/api/auth/me", me);
 
 app.use("/api", requireAuth);
 
-app.get("/api/catalogs", async (_req, res) => {
+app.get("/api/catalogs", requireRole(...ALL_ROLES), async (_req, res) => {
   try {
     const [categorias, proveedores, empleados] = await Promise.all([
       query("SELECT id_categoria, nombre FROM categoria ORDER BY nombre"),
@@ -93,7 +126,7 @@ app.get("/api/catalogs", async (_req, res) => {
   }
 });
 
-app.get("/api/productos", async (_req, res) => {
+app.get("/api/productos", requireRole(...ALL_ROLES), async (_req, res) => {
   try {
     const rows = await query(
       `SELECT p.*, c.nombre AS categoria, pr.nombre AS proveedor
@@ -108,7 +141,7 @@ app.get("/api/productos", async (_req, res) => {
   }
 });
 
-app.post("/api/productos", async (req, res) => {
+app.post("/api/productos", requireRole(ROLES.admin, ROLES.bodega), async (req, res) => {
   try {
     const { nombre, descripcion, precio_compra, precio_venta, stock, stock_minimo, id_categoria, id_proveedor } = req.body;
     const rows = await query(
@@ -124,7 +157,7 @@ app.post("/api/productos", async (req, res) => {
   }
 });
 
-app.put("/api/productos/:id", async (req, res) => {
+app.put("/api/productos/:id", requireRole(ROLES.admin, ROLES.bodega), async (req, res) => {
   try {
     const { nombre, descripcion, precio_compra, precio_venta, stock, stock_minimo, id_categoria, id_proveedor, activo } = req.body;
     const rows = await query(
@@ -142,7 +175,7 @@ app.put("/api/productos/:id", async (req, res) => {
   }
 });
 
-app.delete("/api/productos/:id", async (req, res) => {
+app.delete("/api/productos/:id", requireRole(ROLES.admin, ROLES.bodega), async (req, res) => {
   try {
     await query("UPDATE producto SET activo = FALSE WHERE id_producto = $1", [req.params.id]);
     res.json({ ok: true });
@@ -151,7 +184,7 @@ app.delete("/api/productos/:id", async (req, res) => {
   }
 });
 
-app.get("/api/clientes", async (_req, res) => {
+app.get("/api/clientes", requireRole(ROLES.admin, ROLES.gerente, ROLES.vendedor, ROLES.auditor), async (_req, res) => {
   try {
     res.json(await query("SELECT * FROM cliente ORDER BY id_cliente"));
   } catch (error) {
@@ -159,7 +192,7 @@ app.get("/api/clientes", async (_req, res) => {
   }
 });
 
-app.post("/api/clientes", async (req, res) => {
+app.post("/api/clientes", requireRole(ROLES.admin, ROLES.gerente, ROLES.vendedor), async (req, res) => {
   try {
     const { nombre, apellido, nit, email, telefono } = req.body;
     const rows = await query(
@@ -173,7 +206,7 @@ app.post("/api/clientes", async (req, res) => {
   }
 });
 
-app.put("/api/clientes/:id", async (req, res) => {
+app.put("/api/clientes/:id", requireRole(ROLES.admin, ROLES.gerente, ROLES.vendedor), async (req, res) => {
   try {
     const { nombre, apellido, nit, email, telefono } = req.body;
     const rows = await query(
@@ -189,7 +222,7 @@ app.put("/api/clientes/:id", async (req, res) => {
   }
 });
 
-app.delete("/api/clientes/:id", async (req, res) => {
+app.delete("/api/clientes/:id", requireRole(ROLES.admin), async (req, res) => {
   try {
     await query("DELETE FROM cliente WHERE id_cliente = $1", [req.params.id]);
     res.json({ ok: true });
@@ -198,15 +231,15 @@ app.delete("/api/clientes/:id", async (req, res) => {
   }
 });
 
-app.get("/api/reports/sales-summary", async (_req, res) => {
+app.get("/api/reports/sales-summary", requireRole(ROLES.admin, ROLES.gerente, ROLES.auditor), async (_req, res) => {
   res.json(await query("SELECT * FROM vista_resumen_ventas ORDER BY fecha DESC LIMIT 50"));
 });
 
-app.get("/api/reports/low-stock", async (_req, res) => {
+app.get("/api/reports/low-stock", requireRole(ROLES.admin, ROLES.gerente, ROLES.bodega, ROLES.auditor), async (_req, res) => {
   res.json(await query("SELECT * FROM vista_stock_bajo"));
 });
 
-app.get("/api/reports/top-products", async (_req, res) => {
+app.get("/api/reports/top-products", requireRole(ROLES.admin, ROLES.gerente, ROLES.auditor), async (_req, res) => {
   res.json(
     await query(
       `SELECT p.nombre AS producto, c.nombre AS categoria, SUM(dv.cantidad) AS unidades,
@@ -224,7 +257,7 @@ app.get("/api/reports/top-products", async (_req, res) => {
   );
 });
 
-app.get("/api/reports/customer-spend", async (_req, res) => {
+app.get("/api/reports/customer-spend", requireRole(ROLES.admin, ROLES.gerente, ROLES.auditor), async (_req, res) => {
   res.json(
     await query(
       `SELECT c.nombre || ' ' || c.apellido AS cliente, c.nit, SUM(v.total) AS total_compras
@@ -238,7 +271,7 @@ app.get("/api/reports/customer-spend", async (_req, res) => {
   );
 });
 
-app.get("/api/reports/reorder", async (_req, res) => {
+app.get("/api/reports/reorder", requireRole(ROLES.admin, ROLES.gerente, ROLES.auditor), async (_req, res) => {
   res.json(
     await query(
       `WITH ventas_30 AS (
@@ -261,7 +294,7 @@ app.get("/api/reports/reorder", async (_req, res) => {
   );
 });
 
-app.get("/api/reports/sales-summary.csv", async (_req, res) => {
+app.get("/api/reports/sales-summary.csv", requireRole(ROLES.admin, ROLES.gerente, ROLES.auditor), async (_req, res) => {
   const rows = await query("SELECT * FROM vista_resumen_ventas ORDER BY fecha DESC LIMIT 100");
   const headers = Object.keys(rows[0] || { mensaje: "" });
   const csv = [
@@ -273,7 +306,7 @@ app.get("/api/reports/sales-summary.csv", async (_req, res) => {
   res.send(csv);
 });
 
-app.post("/api/ventas", async (req, res) => {
+app.post("/api/ventas", requireRole(ROLES.admin, ROLES.vendedor), async (req, res) => {
   const client = await pool.connect();
   try {
     const { id_cliente, id_empleado, metodo_pago, detalles } = req.body;

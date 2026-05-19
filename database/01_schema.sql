@@ -81,7 +81,7 @@ CREATE TABLE usuario (
     username       VARCHAR(50)     NOT NULL UNIQUE,
     password_hash  VARCHAR(255)    NOT NULL,
     rol            VARCHAR(20)     NOT NULL
-                       CHECK (rol IN ('admin', 'cajero')),
+                       CHECK (rol IN ('rol_admin', 'rol_gerente', 'rol_vendedor', 'rol_bodega', 'rol_auditor')),
     id_empleado    INTEGER         NOT NULL UNIQUE
                        REFERENCES empleado(id_empleado)
                        ON UPDATE CASCADE ON DELETE RESTRICT,

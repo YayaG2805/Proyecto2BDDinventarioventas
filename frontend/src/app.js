@@ -14,6 +14,78 @@ const state = {
 
 const $ = (selector) => document.querySelector(selector);
 
+const REPORTS = [
+  ["sales-summary", "Vista de ventas"],
+  ["low-stock", "Vista de stock bajo"],
+  ["top-products", "JOIN + GROUP BY + HAVING"],
+  ["customer-spend", "Subquery: clientes sobre promedio"],
+  ["reorder", "CTE + subquery: sugerencia de compra"],
+];
+
+const ROLE_LABELS = {
+  rol_admin: "Administrador",
+  rol_gerente: "Gerente",
+  rol_vendedor: "Vendedor",
+  rol_bodega: "Bodega",
+  rol_auditor: "Auditor",
+};
+
+const ROLE_PERMISSIONS = {
+  rol_admin: {
+    tabs: ["productos", "clientes", "ventas", "reportes"],
+    catalogs: true,
+    products: true,
+    productWrite: true,
+    clients: true,
+    clientWrite: true,
+    clientDelete: true,
+    sales: true,
+    reports: REPORTS.map(([name]) => name),
+    exportSales: true,
+  },
+  rol_gerente: {
+    tabs: ["productos", "clientes", "reportes"],
+    catalogs: true,
+    products: true,
+    clients: true,
+    clientWrite: true,
+    reports: REPORTS.map(([name]) => name),
+    exportSales: true,
+  },
+  rol_vendedor: {
+    tabs: ["productos", "clientes", "ventas"],
+    catalogs: true,
+    products: true,
+    clients: true,
+    clientWrite: true,
+    sales: true,
+    reports: [],
+  },
+  rol_bodega: {
+    tabs: ["productos", "reportes"],
+    catalogs: true,
+    products: true,
+    productWrite: true,
+    reports: ["low-stock"],
+  },
+  rol_auditor: {
+    tabs: ["reportes"],
+    reports: REPORTS.map(([name]) => name),
+    exportSales: true,
+  },
+};
+
+function permissions() {
+  return ROLE_PERMISSIONS[state.user?.rol] || { tabs: [] };
+}
+
+function ensureAllowedTab() {
+  const allowedTabs = permissions().tabs;
+  if (!allowedTabs.includes(state.tab)) {
+    state.tab = allowedTabs[0] || "productos";
+  }
+}
+
 async function api(path, options = {}) {
   const response = await fetch(`${API}${path}`, {
     credentials: "include",
@@ -36,18 +108,24 @@ function setMessage(text, type = "ok") {
 }
 
 async function loadBaseData() {
-  const [catalogs, productos, clientes] = await Promise.all([
-    api("/catalogs"),
-    api("/productos"),
-    api("/clientes"),
-  ]);
-  state.catalogs = catalogs;
-  state.productos = productos;
-  state.clientes = clientes;
+  const role = permissions();
+  state.catalogs = { categorias: [], proveedores: [], empleados: [] };
+  state.productos = [];
+  state.clientes = [];
+
+  const requests = [];
+  if (role.catalogs) requests.push(api("/catalogs").then((data) => { state.catalogs = data; }));
+  if (role.products) requests.push(api("/productos").then((data) => { state.productos = data; }));
+  if (role.clients) requests.push(api("/clientes").then((data) => { state.clientes = data; }));
+  await Promise.all(requests);
 }
 
 async function loadReports() {
-  const names = ["sales-summary", "low-stock", "top-products", "customer-spend", "reorder"];
+  const names = permissions().reports || [];
+  if (names.length === 0) {
+    state.reports = {};
+    return;
+  }
   const results = await Promise.all(names.map((name) => api(`/reports/${name}`)));
   state.reports = Object.fromEntries(names.map((name, index) => [name, results[index]]));
 }
@@ -57,6 +135,7 @@ async function boot() {
     const session = await api("/auth/me");
     state.user = session.user;
     if (state.user) {
+      ensureAllowedTab();
       await loadBaseData();
       await loadReports();
     }
@@ -71,9 +150,9 @@ function renderLogin() {
     <section class="login">
       <form class="login-card" id="loginForm">
         <h1>Bodega Diego</h1>
-        <p class="muted">Inventario y ventas con estilo propio. Usuario de prueba: <b>admin1</b> / clave: <b>secret123</b></p>
+        <p class="muted">Usuarios Proyecto 3: <b>admin_p3</b>, <b>gerente_p3</b>, <b>vendedor_p3</b>, <b>bodega_p3</b>, <b>auditor_p3</b>. Clave: <b>secret123</b></p>
         ${state.message ? `<p class="status ${state.message.type}">${state.message.text}</p>` : ""}
-        <label>Usuario <input name="username" value="admin1" required /></label>
+        <label>Usuario <input name="username" value="admin_p3" required /></label>
         <label>Contrasena <input name="password" type="password" value="secret123" required /></label>
         <button>Entrar</button>
       </form>
@@ -85,6 +164,7 @@ function renderLogin() {
       const data = Object.fromEntries(new FormData(event.target));
       state.user = await api("/auth/login", { method: "POST", body: JSON.stringify(data) });
       state.message = null;
+      ensureAllowedTab();
       await loadBaseData();
       await loadReports();
       render();
@@ -119,41 +199,45 @@ function providerOptions(selected) {
 
 function renderProducts() {
   const product = state.editingProduct || {};
+  const role = permissions();
+  const canWrite = Boolean(role.productWrite);
   return `
-    <section class="panel">
-      <div class="panel-header">
-        <h2>Productos</h2>
-        <button class="secondary" id="newProduct">Nuevo producto</button>
-      </div>
-      <div class="panel-body">
-        <form id="productForm" class="grid">
-          <input type="hidden" name="id_producto" value="${product.id_producto || ""}" />
-          <label>Nombre <input name="nombre" required value="${product.nombre || ""}" /></label>
-          <label>Descripcion <input name="descripcion" value="${product.descripcion || ""}" /></label>
-          <label>Precio compra <input name="precio_compra" type="number" step="0.01" min="0" required value="${product.precio_compra || ""}" /></label>
-          <label>Precio venta <input name="precio_venta" type="number" step="0.01" min="0" required value="${product.precio_venta || ""}" /></label>
-          <label>Stock <input name="stock" type="number" min="0" required value="${product.stock ?? 0}" /></label>
-          <label>Stock minimo <input name="stock_minimo" type="number" min="0" required value="${product.stock_minimo ?? 5}" /></label>
-          <label>Categoria <select name="id_categoria" required>${categoryOptions(product.id_categoria)}</select></label>
-          <label>Proveedor <select name="id_proveedor" required>${providerOptions(product.id_proveedor)}</select></label>
-          <label>Activo <select name="activo"><option value="true">Si</option><option value="false" ${product.activo === false ? "selected" : ""}>No</option></select></label>
-          <div class="actions"><button>Guardar</button></div>
-        </form>
-      </div>
-    </section>
+    ${canWrite ? `
+      <section class="panel">
+        <div class="panel-header">
+          <h2>Productos</h2>
+          <button class="secondary" id="newProduct">Nuevo producto</button>
+        </div>
+        <div class="panel-body">
+          <form id="productForm" class="grid">
+            <input type="hidden" name="id_producto" value="${product.id_producto || ""}" />
+            <label>Nombre <input name="nombre" required value="${product.nombre || ""}" /></label>
+            <label>Descripcion <input name="descripcion" value="${product.descripcion || ""}" /></label>
+            <label>Precio compra <input name="precio_compra" type="number" step="0.01" min="0" required value="${product.precio_compra || ""}" /></label>
+            <label>Precio venta <input name="precio_venta" type="number" step="0.01" min="0" required value="${product.precio_venta || ""}" /></label>
+            <label>Stock <input name="stock" type="number" min="0" required value="${product.stock ?? 0}" /></label>
+            <label>Stock minimo <input name="stock_minimo" type="number" min="0" required value="${product.stock_minimo ?? 5}" /></label>
+            <label>Categoria <select name="id_categoria" required>${categoryOptions(product.id_categoria)}</select></label>
+            <label>Proveedor <select name="id_proveedor" required>${providerOptions(product.id_proveedor)}</select></label>
+            <label>Activo <select name="activo"><option value="true">Si</option><option value="false" ${product.activo === false ? "selected" : ""}>No</option></select></label>
+            <div class="actions"><button>Guardar</button></div>
+          </form>
+        </div>
+      </section>
+    ` : ""}
     <section class="panel">
       <div class="table-wrap">
         <table>
-          <thead><tr><th>ID</th><th>Producto</th><th>Categoria</th><th>Proveedor</th><th>Precio</th><th>Stock</th><th>Acciones</th></tr></thead>
+          <thead><tr><th>ID</th><th>Producto</th><th>Categoria</th><th>Proveedor</th><th>Precio</th><th>Stock</th>${canWrite ? "<th>Acciones</th>" : ""}</tr></thead>
           <tbody>
             ${state.productos.map((p) => `
               <tr>
                 <td>${p.id_producto}</td><td>${p.nombre}</td><td>${p.categoria}</td><td>${p.proveedor}</td>
                 <td>${money(p.precio_venta)}</td><td>${p.stock}</td>
-                <td class="actions">
+                ${canWrite ? `<td class="actions">
                   <button class="secondary" data-edit-product="${p.id_producto}">Editar</button>
                   <button class="danger" data-delete-product="${p.id_producto}">Desactivar</button>
-                </td>
+                </td>` : ""}
               </tr>`).join("")}
           </tbody>
         </table>
@@ -164,37 +248,42 @@ function renderProducts() {
 
 function renderClients() {
   const client = state.editingClient || {};
+  const role = permissions();
+  const canWrite = Boolean(role.clientWrite);
+  const canDelete = Boolean(role.clientDelete);
   return `
-    <section class="panel">
-      <div class="panel-header">
-        <h2>Clientes</h2>
-        <button class="secondary" id="newClient">Nuevo cliente</button>
-      </div>
-      <div class="panel-body">
-        <form id="clientForm" class="grid">
-          <input type="hidden" name="id_cliente" value="${client.id_cliente || ""}" />
-          <label>Nombre <input name="nombre" required value="${client.nombre || ""}" /></label>
-          <label>Apellido <input name="apellido" required value="${client.apellido || ""}" /></label>
-          <label>NIT <input name="nit" value="${client.nit || ""}" /></label>
-          <label>Email <input name="email" type="email" value="${client.email || ""}" /></label>
-          <label>Telefono <input name="telefono" value="${client.telefono || ""}" /></label>
-          <div class="actions"><button>Guardar</button></div>
-        </form>
-      </div>
-    </section>
+    ${canWrite ? `
+      <section class="panel">
+        <div class="panel-header">
+          <h2>Clientes</h2>
+          <button class="secondary" id="newClient">Nuevo cliente</button>
+        </div>
+        <div class="panel-body">
+          <form id="clientForm" class="grid">
+            <input type="hidden" name="id_cliente" value="${client.id_cliente || ""}" />
+            <label>Nombre <input name="nombre" required value="${client.nombre || ""}" /></label>
+            <label>Apellido <input name="apellido" required value="${client.apellido || ""}" /></label>
+            <label>NIT <input name="nit" value="${client.nit || ""}" /></label>
+            <label>Email <input name="email" type="email" value="${client.email || ""}" /></label>
+            <label>Telefono <input name="telefono" value="${client.telefono || ""}" /></label>
+            <div class="actions"><button>Guardar</button></div>
+          </form>
+        </div>
+      </section>
+    ` : ""}
     <section class="panel">
       <div class="table-wrap">
         <table>
-          <thead><tr><th>ID</th><th>Nombre</th><th>NIT</th><th>Email</th><th>Telefono</th><th>Acciones</th></tr></thead>
+          <thead><tr><th>ID</th><th>Nombre</th><th>NIT</th><th>Email</th><th>Telefono</th>${canWrite || canDelete ? "<th>Acciones</th>" : ""}</tr></thead>
           <tbody>
             ${state.clientes.map((c) => `
               <tr>
                 <td>${c.id_cliente}</td><td>${c.nombre} ${c.apellido}</td><td>${c.nit || ""}</td>
                 <td>${c.email || ""}</td><td>${c.telefono || ""}</td>
-                <td class="actions">
-                  <button class="secondary" data-edit-client="${c.id_cliente}">Editar</button>
-                  <button class="danger" data-delete-client="${c.id_cliente}">Eliminar</button>
-                </td>
+                ${canWrite || canDelete ? `<td class="actions">
+                  ${canWrite ? `<button class="secondary" data-edit-client="${c.id_cliente}">Editar</button>` : ""}
+                  ${canDelete ? `<button class="danger" data-delete-client="${c.id_cliente}">Eliminar</button>` : ""}
+                </td>` : ""}
               </tr>`).join("")}
           </tbody>
         </table>
@@ -237,18 +326,16 @@ function renderSale() {
 }
 
 function renderReports() {
+  const role = permissions();
+  const allowedReports = REPORTS.filter(([name]) => role.reports?.includes(name));
   return `
     <section class="panel">
       <div class="panel-header">
         <h2>Reportes SQL</h2>
-        <a href="${API}/reports/sales-summary.csv"><button>Exportar ventas CSV</button></a>
+        ${role.exportSales ? `<a href="${API}/reports/sales-summary.csv"><button>Exportar ventas CSV</button></a>` : ""}
       </div>
       <div class="panel-body">
-        <h3 class="report-title">Vista de ventas</h3>${renderTable(state.reports["sales-summary"])}
-        <h3 class="report-title">Vista de stock bajo</h3>${renderTable(state.reports["low-stock"])}
-        <h3 class="report-title">JOIN + GROUP BY + HAVING</h3>${renderTable(state.reports["top-products"])}
-        <h3 class="report-title">Subquery: clientes sobre promedio</h3>${renderTable(state.reports["customer-spend"])}
-        <h3 class="report-title">CTE + subquery: sugerencia de compra</h3>${renderTable(state.reports.reorder)}
+        ${allowedReports.map(([name, title]) => `<h3 class="report-title">${title}</h3>${renderTable(state.reports[name])}`).join("")}
       </div>
     </section>
   `;
@@ -262,6 +349,8 @@ function activeContent() {
 }
 
 function renderApp() {
+  ensureAllowedTab();
+  const role = permissions();
   const lowStock = state.productos.filter((p) => Number(p.stock) <= Number(p.stock_minimo)).length;
   const activeProducts = state.productos.filter((p) => p.activo).length;
   const salesShown = state.reports["sales-summary"]?.length || 0;
@@ -270,7 +359,7 @@ function renderApp() {
       <header class="topbar">
         <div class="brand-wrap">
           <div class="brand"><span class="mark">D</span>Bodega Diego</div>
-          <div class="user-line">${state.user.nombre} ${state.user.apellido} - ${state.user.rol}</div>
+          <div class="user-line">${state.user.nombre} ${state.user.apellido} - ${ROLE_LABELS[state.user.rol] || state.user.rol}</div>
         </div>
         <button class="secondary" id="logout">Salir</button>
       </header>
@@ -282,7 +371,7 @@ function renderApp() {
           <article class="metric"><span>Ventas en reporte</span><strong>${salesShown}</strong></article>
         </div>
         <nav class="tabs">
-          ${["productos", "clientes", "ventas", "reportes"].map((tab) => `<button class="${state.tab === tab ? "active" : ""}" data-tab="${tab}">${tab}</button>`).join("")}
+          ${role.tabs.map((tab) => `<button class="${state.tab === tab ? "active" : ""}" data-tab="${tab}">${tab}</button>`).join("")}
         </nav>
         ${state.message ? `<p class="status ${state.message.type}">${state.message.text}</p>` : ""}
         ${activeContent()}

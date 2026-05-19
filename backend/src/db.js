@@ -5,8 +5,8 @@ const { Pool } = pg;
 export const pool = new Pool({
   host: process.env.POSTGRES_HOST || "db",
   port: Number(process.env.POSTGRES_PORT || 5432),
-  database: process.env.POSTGRES_DB || "proyecto2_inventario",
-  user: process.env.POSTGRES_USER || "proy2",
+  database: process.env.POSTGRES_DB || "proyecto3_inventario",
+  user: process.env.POSTGRES_USER || "proy3",
   password: process.env.POSTGRES_PASSWORD || "secret",
 });
 
