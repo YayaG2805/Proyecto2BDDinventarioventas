@@ -4,6 +4,7 @@ import dotenv from "dotenv";
 import express from "express";
 import session from "express-session";
 import { pool, query } from "./db.js";
+import { sequelize, Producto, Categoria, Proveedor, Cliente } from "./orm.js";
 
 dotenv.config();
 
@@ -28,10 +29,10 @@ app.use(
 );
 
 const ROLES = {
-  admin: "rol_admin",
+  admin:   "rol_admin",
   gerente: "rol_gerente",
-  vendedor: "rol_vendedor",
-  bodega: "rol_bodega",
+  vendedor:"rol_vendedor",
+  bodega:  "rol_bodega",
   auditor: "rol_auditor",
 };
 
@@ -42,21 +43,15 @@ function hashPassword(password) {
 }
 
 function requireAuth(req, res, next) {
-  if (!req.session.user) {
-    return res.status(401).json({ error: "Debe iniciar sesion." });
-  }
+  if (!req.session.user) return res.status(401).json({ error: "Debe iniciar sesion." });
   next();
 }
 
 function requireRole(...allowedRoles) {
   return (req, res, next) => {
     const userRole = req.session.user?.rol;
-    if (!userRole) {
-      return res.status(401).json({ error: "Debe iniciar sesion." });
-    }
-    if (!allowedRoles.includes(userRole)) {
-      return res.status(403).json({ error: "No tiene permisos para esta accion." });
-    }
+    if (!userRole) return res.status(401).json({ error: "Debe iniciar sesion." });
+    if (!allowedRoles.includes(userRole)) return res.status(403).json({ error: "No tiene permisos para esta accion." });
     next();
   };
 }
@@ -66,6 +61,10 @@ function handleError(res, error, message = "Ocurrio un error.") {
   res.status(500).json({ error: message });
 }
 
+// ---------------------------------------------------------------------------
+// Autenticacion
+// ---------------------------------------------------------------------------
+
 app.get("/api/health", async (_req, res) => {
   const rows = await query("SELECT NOW() AS server_time");
   res.json({ ok: true, dbTime: rows[0].server_time });
@@ -73,9 +72,7 @@ app.get("/api/health", async (_req, res) => {
 
 async function login(req, res) {
   const { username, password } = req.body;
-  if (!username || !password) {
-    return res.status(400).json({ error: "Ingrese usuario y contrasena." });
-  }
+  if (!username || !password) return res.status(400).json({ error: "Ingrese usuario y contrasena." });
 
   const rows = await query(
     `SELECT u.id_usuario, u.username, u.rol, e.nombre, e.apellido, e.id_empleado
@@ -85,9 +82,7 @@ async function login(req, res) {
     [username, hashPassword(password)],
   );
 
-  if (rows.length === 0) {
-    return res.status(401).json({ error: "Credenciales invalidas." });
-  }
+  if (rows.length === 0) return res.status(401).json({ error: "Credenciales invalidas." });
 
   req.session.user = rows[0];
   res.json(rows[0]);
@@ -101,17 +96,21 @@ function me(req, res) {
   res.json({ user: req.session.user || null });
 }
 
-app.post("/login", login);
-app.post("/logout", logout);
-app.get("/me", me);
-app.post("/api/login", login);
-app.post("/api/logout", logout);
-app.get("/api/me", me);
+app.post("/login",          login);
+app.post("/logout",         logout);
+app.get("/me",              me);
+app.post("/api/login",      login);
+app.post("/api/logout",     logout);
+app.get("/api/me",          me);
 app.post("/api/auth/login", login);
-app.post("/api/auth/logout", logout);
-app.get("/api/auth/me", me);
+app.post("/api/auth/logout",logout);
+app.get("/api/auth/me",     me);
 
 app.use("/api", requireAuth);
+
+// ---------------------------------------------------------------------------
+// Catalogos (raw SQL — usados solo para selects de apoyo)
+// ---------------------------------------------------------------------------
 
 app.get("/api/catalogs", requireRole(...ALL_ROLES), async (_req, res) => {
   try {
@@ -126,16 +125,24 @@ app.get("/api/catalogs", requireRole(...ALL_ROLES), async (_req, res) => {
   }
 });
 
+// ---------------------------------------------------------------------------
+// Productos — ORM (operaciones 1 y 2)
+// ---------------------------------------------------------------------------
+
 app.get("/api/productos", requireRole(...ALL_ROLES), async (_req, res) => {
   try {
-    const rows = await query(
-      `SELECT p.*, c.nombre AS categoria, pr.nombre AS proveedor
-       FROM producto p
-       INNER JOIN categoria c ON c.id_categoria = p.id_categoria
-       INNER JOIN proveedor pr ON pr.id_proveedor = p.id_proveedor
-       ORDER BY p.id_producto`,
-    );
-    res.json(rows);
+    const rows = await Producto.findAll({
+      include: [
+        { model: Categoria, as: "categoriaData", attributes: ["nombre"] },
+        { model: Proveedor,  as: "proveedorData",  attributes: ["nombre"] },
+      ],
+      order: [["id_producto", "ASC"]],
+    });
+    res.json(rows.map((p) => ({
+      ...p.toJSON(),
+      categoria: p.categoriaData?.nombre ?? null,
+      proveedor: p.proveedorData?.nombre  ?? null,
+    })));
   } catch (error) {
     handleError(res, error, "No se pudieron cargar los productos.");
   }
@@ -144,14 +151,14 @@ app.get("/api/productos", requireRole(...ALL_ROLES), async (_req, res) => {
 app.post("/api/productos", requireRole(ROLES.admin, ROLES.bodega), async (req, res) => {
   try {
     const { nombre, descripcion, precio_compra, precio_venta, stock, stock_minimo, id_categoria, id_proveedor } = req.body;
-    const rows = await query(
-      `INSERT INTO producto
-       (nombre, descripcion, precio_compra, precio_venta, stock, stock_minimo, id_categoria, id_proveedor)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
-       RETURNING *`,
-      [nombre, descripcion, precio_compra, precio_venta, stock, stock_minimo, id_categoria, id_proveedor],
-    );
-    res.status(201).json(rows[0]);
+    const product = await Producto.create({
+      nombre, descripcion, precio_compra, precio_venta,
+      stock: Number(stock) || 0,
+      stock_minimo: Number(stock_minimo) || 5,
+      id_categoria: Number(id_categoria),
+      id_proveedor: Number(id_proveedor),
+    });
+    res.status(201).json(product.toJSON());
   } catch (error) {
     handleError(res, error, "No se pudo guardar el producto. Revise los datos.");
   }
@@ -175,48 +182,74 @@ app.put("/api/productos/:id", requireRole(ROLES.admin, ROLES.bodega), async (req
   }
 });
 
+// SP 4: sp_desactivar_producto
 app.delete("/api/productos/:id", requireRole(ROLES.admin, ROLES.bodega), async (req, res) => {
   try {
-    await query("UPDATE producto SET activo = FALSE WHERE id_producto = $1", [req.params.id]);
-    res.json({ ok: true });
+    const result = await query("SELECT * FROM sp_desactivar_producto($1)", [req.params.id]);
+    const { p_ok, p_mensaje } = result[0];
+    if (p_ok <= 0) return res.status(400).json({ error: p_mensaje });
+    res.json({ ok: true, mensaje: p_mensaje });
   } catch (error) {
     handleError(res, error, "No se pudo desactivar el producto.");
   }
 });
 
+// SP 5: sp_ajustar_stock (nuevo endpoint)
+app.put("/api/productos/:id/stock", requireRole(ROLES.admin, ROLES.bodega), async (req, res) => {
+  try {
+    const { cantidad_nueva } = req.body;
+    if (cantidad_nueva === undefined || cantidad_nueva === null) {
+      return res.status(400).json({ error: "Debe indicar la cantidad_nueva." });
+    }
+    const result = await query("SELECT * FROM sp_ajustar_stock($1, $2)", [req.params.id, Number(cantidad_nueva)]);
+    const { p_stock_anterior, p_stock_nuevo, p_mensaje } = result[0];
+    if (p_stock_anterior < 0) return res.status(400).json({ error: p_mensaje });
+    res.json({ stock_anterior: p_stock_anterior, stock_nuevo: p_stock_nuevo, mensaje: p_mensaje });
+  } catch (error) {
+    handleError(res, error, "No se pudo ajustar el stock.");
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Clientes — ORM (operaciones 3 y 4) + SP 3 para creacion
+// ---------------------------------------------------------------------------
+
 app.get("/api/clientes", requireRole(ROLES.admin, ROLES.gerente, ROLES.vendedor, ROLES.auditor), async (_req, res) => {
   try {
-    res.json(await query("SELECT * FROM cliente ORDER BY id_cliente"));
+    const rows = await Cliente.findAll({ order: [["id_cliente", "ASC"]] });
+    res.json(rows.map((c) => c.toJSON()));
   } catch (error) {
     handleError(res, error, "No se pudieron cargar los clientes.");
   }
 });
 
+// SP 3: sp_crear_cliente
 app.post("/api/clientes", requireRole(ROLES.admin, ROLES.gerente, ROLES.vendedor), async (req, res) => {
   try {
     const { nombre, apellido, nit, email, telefono } = req.body;
-    const rows = await query(
-      `INSERT INTO cliente (nombre, apellido, nit, email, telefono)
-       VALUES ($1,$2,$3,$4,$5) RETURNING *`,
-      [nombre, apellido, nit, email, telefono],
+    const result = await query(
+      "SELECT * FROM sp_crear_cliente($1, $2, $3, $4, $5)",
+      [nombre, apellido, nit || null, email || null, telefono || null],
     );
-    res.status(201).json(rows[0]);
+    const { p_id_cliente, p_mensaje } = result[0];
+    if (p_id_cliente < 0) return res.status(400).json({ error: p_mensaje });
+    const newClient = await Cliente.findByPk(p_id_cliente);
+    res.status(201).json(newClient.toJSON());
   } catch (error) {
     handleError(res, error, "No se pudo guardar el cliente.");
   }
 });
 
+// ORM: update cliente (operacion 4)
 app.put("/api/clientes/:id", requireRole(ROLES.admin, ROLES.gerente, ROLES.vendedor), async (req, res) => {
   try {
     const { nombre, apellido, nit, email, telefono } = req.body;
-    const rows = await query(
-      `UPDATE cliente
-       SET nombre=$1, apellido=$2, nit=$3, email=$4, telefono=$5
-       WHERE id_cliente=$6 RETURNING *`,
-      [nombre, apellido, nit, email, telefono, req.params.id],
+    const [count, rows] = await Cliente.update(
+      { nombre, apellido, nit: nit || null, email: email || null, telefono: telefono || null },
+      { where: { id_cliente: req.params.id }, returning: true },
     );
-    if (rows.length === 0) return res.status(404).json({ error: "Cliente no encontrado." });
-    res.json(rows[0]);
+    if (count === 0) return res.status(404).json({ error: "Cliente no encontrado." });
+    res.json(rows[0].toJSON());
   } catch (error) {
     handleError(res, error, "No se pudo actualizar el cliente.");
   }
@@ -230,6 +263,92 @@ app.delete("/api/clientes/:id", requireRole(ROLES.admin), async (req, res) => {
     handleError(res, error, "No se pudo eliminar el cliente. Puede tener ventas relacionadas.");
   }
 });
+
+// ---------------------------------------------------------------------------
+// Ventas — SP 1: sp_registrar_venta (transaccion explicita + ROLLBACK)
+// ---------------------------------------------------------------------------
+
+app.post("/api/ventas", requireRole(ROLES.admin, ROLES.vendedor), async (req, res) => {
+  const { id_cliente, id_empleado, metodo_pago, detalles } = req.body;
+  if (!id_empleado || !Array.isArray(detalles) || detalles.length === 0) {
+    return res.status(400).json({ error: "La venta necesita empleado y al menos un producto." });
+  }
+
+  // Caso de un solo producto: usar stored procedure con transaccion explicita
+  if (detalles.length === 1) {
+    try {
+      const item = detalles[0];
+      const result = await pool.query(
+        "CALL sp_registrar_venta($1::integer, $2::integer, $3::varchar, $4::integer, $5::integer, $6::integer, $7::text)",
+        [id_cliente || null, Number(id_empleado), metodo_pago || "efectivo", Number(item.id_producto), Number(item.cantidad), null, null],
+      );
+      const { p_id_venta, p_mensaje } = result.rows[0];
+      if (p_id_venta < 0) return res.status(400).json({ error: p_mensaje });
+      return res.status(201).json({ id_venta: p_id_venta, mensaje: p_mensaje });
+    } catch (error) {
+      return handleError(res, error, "No se pudo registrar la venta.");
+    }
+  }
+
+  // Caso multi-producto: transaccion manual en Node.js
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    let total = 0;
+    const prepared = [];
+    for (const item of detalles) {
+      const productResult = await client.query(
+        "SELECT id_producto, precio_venta, stock FROM producto WHERE id_producto = $1 AND activo = TRUE FOR UPDATE",
+        [item.id_producto],
+      );
+      if (productResult.rows.length === 0) throw new Error("Producto no encontrado.");
+      const product = productResult.rows[0];
+      const cantidad = Number(item.cantidad);
+      if (cantidad <= 0) throw new Error("Cantidad invalida.");
+      if (product.stock < cantidad) throw new Error("Stock insuficiente para un producto.");
+      const subtotal = Number(product.precio_venta) * cantidad;
+      total += subtotal;
+      prepared.push({ id_producto: product.id_producto, cantidad, precio_unitario: product.precio_venta, subtotal });
+    }
+    const sale = await client.query(
+      "INSERT INTO venta (total, metodo_pago, id_cliente, id_empleado) VALUES ($1,$2,$3,$4) RETURNING *",
+      [total, metodo_pago || "efectivo", id_cliente || null, id_empleado],
+    );
+    for (const item of prepared) {
+      await client.query(
+        "INSERT INTO detalle_venta (id_venta, id_producto, cantidad, precio_unitario, subtotal) VALUES ($1,$2,$3,$4,$5)",
+        [sale.rows[0].id_venta, item.id_producto, item.cantidad, item.precio_unitario, item.subtotal],
+      );
+      await client.query("UPDATE producto SET stock = stock - $1 WHERE id_producto = $2", [item.cantidad, item.id_producto]);
+    }
+    await client.query("COMMIT");
+    res.status(201).json(sale.rows[0]);
+  } catch (error) {
+    await client.query("ROLLBACK");
+    res.status(400).json({ error: error.message || "No se pudo registrar la venta." });
+  } finally {
+    client.release();
+  }
+});
+
+// SP 2: sp_anular_venta
+app.post("/api/ventas/:id/anular", requireRole(ROLES.admin, ROLES.gerente), async (req, res) => {
+  try {
+    const result = await pool.query(
+      "CALL sp_anular_venta($1::integer, $2::integer, $3::text)",
+      [Number(req.params.id), null, null],
+    );
+    const { p_ok, p_mensaje } = result.rows[0];
+    if (!p_ok) return res.status(400).json({ error: p_mensaje });
+    res.json({ ok: true, mensaje: p_mensaje });
+  } catch (error) {
+    handleError(res, error, "No se pudo anular la venta.");
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Reportes (raw SQL — consultas avanzadas con CTEs, subqueries y vistas)
+// ---------------------------------------------------------------------------
 
 app.get("/api/reports/sales-summary", requireRole(ROLES.admin, ROLES.gerente, ROLES.auditor), async (_req, res) => {
   res.json(await query("SELECT * FROM vista_resumen_ventas ORDER BY fecha DESC LIMIT 50"));
@@ -245,9 +364,9 @@ app.get("/api/reports/top-products", requireRole(ROLES.admin, ROLES.gerente, ROL
       `SELECT p.nombre AS producto, c.nombre AS categoria, SUM(dv.cantidad) AS unidades,
               SUM(dv.subtotal) AS total_vendido
        FROM detalle_venta dv
-       INNER JOIN producto p ON p.id_producto = dv.id_producto
-       INNER JOIN categoria c ON c.id_categoria = p.id_categoria
-       INNER JOIN venta v ON v.id_venta = dv.id_venta
+       INNER JOIN producto p  ON p.id_producto   = dv.id_producto
+       INNER JOIN categoria c ON c.id_categoria  = p.id_categoria
+       INNER JOIN venta v     ON v.id_venta       = dv.id_venta
        WHERE v.estado = 'completada'
        GROUP BY p.nombre, c.nombre
        HAVING SUM(dv.cantidad) >= 2
@@ -286,7 +405,7 @@ app.get("/api/reports/reorder", requireRole(ROLES.admin, ROLES.gerente, ROLES.au
               GREATEST(p.stock_minimo + COALESCE(v30.unidades_ultimas, 0) - p.stock, 0) AS sugerido_comprar
        FROM producto p
        INNER JOIN proveedor pr ON pr.id_proveedor = p.id_proveedor
-       LEFT JOIN ventas_30 v30 ON v30.id_producto = p.id_producto
+       LEFT  JOIN ventas_30 v30 ON v30.id_producto = p.id_producto
        WHERE p.activo = TRUE
          AND p.id_producto IN (SELECT id_producto FROM producto WHERE stock <= stock_minimo + 5)
        ORDER BY sugerido_comprar DESC, producto`,
@@ -306,57 +425,13 @@ app.get("/api/reports/sales-summary.csv", requireRole(ROLES.admin, ROLES.gerente
   res.send(csv);
 });
 
-app.post("/api/ventas", requireRole(ROLES.admin, ROLES.vendedor), async (req, res) => {
-  const client = await pool.connect();
-  try {
-    const { id_cliente, id_empleado, metodo_pago, detalles } = req.body;
-    if (!id_empleado || !Array.isArray(detalles) || detalles.length === 0) {
-      return res.status(400).json({ error: "La venta necesita empleado y al menos un producto." });
-    }
+// ---------------------------------------------------------------------------
+// Inicio
+// ---------------------------------------------------------------------------
 
-    await client.query("BEGIN");
-
-    let total = 0;
-    const prepared = [];
-    for (const item of detalles) {
-      const productResult = await client.query(
-        "SELECT id_producto, precio_venta, stock FROM producto WHERE id_producto = $1 AND activo = TRUE FOR UPDATE",
-        [item.id_producto],
-      );
-      if (productResult.rows.length === 0) throw new Error("Producto no encontrado.");
-      const product = productResult.rows[0];
-      const cantidad = Number(item.cantidad);
-      if (cantidad <= 0) throw new Error("Cantidad invalida.");
-      if (product.stock < cantidad) throw new Error("Stock insuficiente para un producto.");
-      const subtotal = Number(product.precio_venta) * cantidad;
-      total += subtotal;
-      prepared.push({ id_producto: product.id_producto, cantidad, precio_unitario: product.precio_venta, subtotal });
-    }
-
-    const sale = await client.query(
-      `INSERT INTO venta (total, metodo_pago, id_cliente, id_empleado)
-       VALUES ($1, $2, $3, $4) RETURNING *`,
-      [total, metodo_pago || "efectivo", id_cliente || null, id_empleado],
-    );
-
-    for (const item of prepared) {
-      await client.query(
-        `INSERT INTO detalle_venta (id_venta, id_producto, cantidad, precio_unitario, subtotal)
-         VALUES ($1,$2,$3,$4,$5)`,
-        [sale.rows[0].id_venta, item.id_producto, item.cantidad, item.precio_unitario, item.subtotal],
-      );
-      await client.query("UPDATE producto SET stock = stock - $1 WHERE id_producto = $2", [item.cantidad, item.id_producto]);
-    }
-
-    await client.query("COMMIT");
-    res.status(201).json(sale.rows[0]);
-  } catch (error) {
-    await client.query("ROLLBACK");
-    res.status(400).json({ error: error.message || "No se pudo registrar la venta." });
-  } finally {
-    client.release();
-  }
-});
+sequelize.authenticate()
+  .then(() => console.log("ORM Sequelize conectado."))
+  .catch((err) => console.error("Error al conectar ORM:", err));
 
 app.listen(port, () => {
   console.log(`Backend escuchando en puerto ${port}`);
