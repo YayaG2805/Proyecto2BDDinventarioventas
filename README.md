@@ -1,15 +1,14 @@
-# Proyecto 3 - Inventario y Ventas: Seguridad y roles
+# Proyecto 3 - Inventario y Ventas: Seguridad, Roles, Stored Procedures y ORM
 
-Extension del Proyecto 2 para **CC3088 - Bases de Datos 1**. Esta entrega implementa la parte I de la rubrica: roles reales en PostgreSQL, permisos granulares, usuarios de prueba, login/logout con sesion y proteccion de rutas/vistas por rol.
+Extensión del Proyecto 2 para **CC3088 - Bases de Datos 1**. Implementa la rúbrica completa:
+- **Categoría I (55 pts)**: roles reales en PostgreSQL, permisos granulares, login/logout con sesión y protección de rutas/vistas por rol.
+- **Categoría II (45 pts)**: 5 stored procedures invocados desde el backend, 1 con INOUT y manejo de excepciones, 1 con transacción explícita y ROLLBACK, y ORM Sequelize en ≥3 operaciones CRUD.
 
 ## Levantar el proyecto
 
-Requisitos:
+Requisitos: Docker Desktop, Docker Compose.
 
-- Docker Desktop
-- Docker Compose
-
-Si ya levantaste el Proyecto 2 antes, recrea el volumen para que PostgreSQL ejecute los nuevos scripts:
+Si ya levantaste el proyecto antes, recrea el volumen para que PostgreSQL ejecute todos los scripts:
 
 ```bash
 docker compose down -v
@@ -21,203 +20,213 @@ Abrir:
 - Frontend: http://localhost:5173
 - Backend health check: http://localhost:3000/api/health
 
-Credenciales obligatorias de PostgreSQL:
+Credenciales de PostgreSQL (fijas por rúbrica):
 
-- Usuario: `proy3`
-- Contrasena: `secret`
-- Base de datos: `proyecto3_inventario`
-- Host desde pgAdmin4: `localhost`
-- Puerto desde pgAdmin4: `5433`
+| Parámetro | Valor |
+|-----------|-------|
+| Usuario | `proy3` |
+| Contraseña | `secret` |
+| Base de datos | `proyecto3_inventario` |
+| Host (pgAdmin4) | `localhost` |
+| Puerto (pgAdmin4) | `5433` |
 
-El contenedor usa PostgreSQL en `5432` internamente. El puerto externo queda en `5433` para evitar conflicto con instalaciones locales de PostgreSQL.
+## Usuarios de prueba
 
-## Usuarios de prueba de la aplicacion
+Todos usan la contraseña `secret123`.
 
-Todos usan la contrasena `secret123`.
-
-| Usuario | Rol de aplicacion | Rol DBMS equivalente |
-| --- | --- | --- |
+| Usuario | Rol de aplicación | Rol DBMS |
+|---------|-------------------|----------|
 | `admin_p3` | Administrador | `rol_admin` |
 | `gerente_p3` | Gerente | `rol_gerente` |
 | `vendedor_p3` | Vendedor | `rol_vendedor` |
 | `bodega_p3` | Bodega | `rol_bodega` |
 | `auditor_p3` | Auditor | `rol_auditor` |
 
-Tambien se conserva `admin1 / secret123` del Proyecto 2, actualizado a `rol_admin`.
+## Scripts SQL
 
-## Scripts SQL agregados
+| Archivo | Contenido |
+|---------|-----------|
+| `database/01_schema.sql` | Tablas, índices y vistas |
+| `database/02_seed.sql` | 25 registros por tabla (datos de prueba) |
+| `database/02_usuarios_prueba.sql` | Empleados y usuarios de prueba para cada rol |
+| `database/03_roles_permisos.sql` | `CREATE ROLE`, `GRANT` y `REVOKE` granulares |
+| `database/04_stored_procedures.sql` | 5 stored procedures invocados desde el backend |
 
-- `database/01_schema.sql`: tablas originales con `usuario.rol` actualizado a los cinco roles del Proyecto 3.
-- `database/02_seed.sql`: datos del Proyecto 2 actualizados para usar roles nuevos.
-- `database/02_usuarios_prueba.sql`: usuarios funcionales para cada rol.
-- `database/03_roles_permisos.sql`: cinco roles creados con `CREATE ROLE`, `GRANT` y `REVOKE` por tabla y operacion.
+## Categoría I — Seguridad y Roles
 
-El archivo de roles se llama `03_roles_permisos.sql` porque Docker ejecuta los `.sql` alfabeticamente y los permisos necesitan que las tablas ya existan.
-
-## Matriz de roles y permisos
+### Matriz de roles y permisos
 
 | Rol | Tablas/vistas accesibles | Operaciones permitidas |
-| --- | --- | --- |
-| `rol_admin` | Todas las tablas, vistas y secuencias | `SELECT`, `INSERT`, `UPDATE`, `DELETE` y uso de secuencias |
-| `rol_gerente` | `categoria`, `proveedor`, `producto`, `cliente`, `empleado`, `usuario`, `venta`, `detalle_venta`, `vista_resumen_ventas`, `vista_stock_bajo` | `SELECT`; ademas `INSERT`, `UPDATE` en `cliente` |
-| `rol_vendedor` | `categoria`, `producto`, `cliente`, `empleado`, `venta`, `detalle_venta` | `SELECT` en catalogo/clientes/empleados; `INSERT`, `UPDATE` en `cliente`; `INSERT` en `venta` y `detalle_venta`; `UPDATE (stock)` en `producto` |
-| `rol_bodega` | `categoria`, `proveedor`, `producto`, `vista_stock_bajo` | `SELECT`, `INSERT`, `UPDATE` en catalogo de inventario; sin ventas ni clientes |
-| `rol_auditor` | Todas las tablas y vistas principales | Solo `SELECT`; se revoca `INSERT`, `UPDATE`, `DELETE` |
+|-----|--------------------------|------------------------|
+| `rol_admin` | Todas | `SELECT`, `INSERT`, `UPDATE`, `DELETE`, secuencias |
+| `rol_gerente` | Todas las tablas y vistas | `SELECT` general; `INSERT`, `UPDATE` en `cliente` |
+| `rol_vendedor` | `categoria`, `producto`, `cliente`, `empleado`, `venta`, `detalle_venta` | `SELECT` catálogo; `INSERT`/`UPDATE` cliente; `INSERT` venta; `UPDATE (stock)` producto |
+| `rol_bodega` | `categoria`, `proveedor`, `producto`, `vista_stock_bajo` | `SELECT`, `INSERT`, `UPDATE` en inventario; sin ventas ni clientes |
+| `rol_auditor` | Todas las tablas y vistas principales | Solo `SELECT`; revocado `INSERT`, `UPDATE`, `DELETE` |
 
-## Rutas protegidas por rol
+### Rutas del API protegidas por rol
 
 | Ruta | Roles permitidos |
-| --- | --- |
-| `POST /login`, `POST /api/auth/login` | Publica |
-| `POST /logout`, `GET /me` | Sesion actual |
+|------|-----------------|
+| `POST /login`, `POST /api/auth/login` | Pública |
+| `POST /logout`, `GET /me` | Sesión actual |
 | `GET /api/productos` | Todos los roles autenticados |
-| `POST/PUT/DELETE /api/productos` | `rol_admin`, `rol_bodega` |
+| `POST /api/productos` | `rol_admin`, `rol_bodega` |
+| `PUT /api/productos/:id` | `rol_admin`, `rol_bodega` |
+| `DELETE /api/productos/:id` | `rol_admin`, `rol_bodega` |
+| `PUT /api/productos/:id/stock` | `rol_admin`, `rol_bodega` |
 | `GET /api/clientes` | `rol_admin`, `rol_gerente`, `rol_vendedor`, `rol_auditor` |
-| `POST/PUT /api/clientes` | `rol_admin`, `rol_gerente`, `rol_vendedor` |
+| `POST /api/clientes` | `rol_admin`, `rol_gerente`, `rol_vendedor` |
+| `PUT /api/clientes/:id` | `rol_admin`, `rol_gerente`, `rol_vendedor` |
 | `DELETE /api/clientes/:id` | `rol_admin` |
 | `POST /api/ventas` | `rol_admin`, `rol_vendedor` |
-| `GET /api/reports/*` | `rol_admin`, `rol_gerente`, `rol_auditor`; `low-stock` tambien permite `rol_bodega` |
+| `POST /api/ventas/:id/anular` | `rol_admin`, `rol_gerente` |
+| `GET /api/reports/*` | `rol_admin`, `rol_gerente`, `rol_auditor`; `low-stock` también `rol_bodega` |
 
-La interfaz oculta pestanas, formularios y botones segun el rol autenticado.
+## Categoría II — Stored Procedures y ORM
 
-## Queries para pgAdmin4
+### Stored Procedures (5 en total, todos invocados desde `backend/src/server.js`)
 
-Ver que existen exactamente los cinco roles del proyecto:
+| # | Nombre | Tipo | Parámetros | Invocado desde | Características |
+|---|--------|------|-----------|----------------|-----------------|
+| 1 | `sp_registrar_venta` | `PROCEDURE` | IN: cliente, empleado, pago, producto, cantidad; **INOUT**: id_venta, mensaje | `POST /api/ventas` | ✅ Transacción explícita (`COMMIT`/`ROLLBACK`), ✅ parámetros INOUT, ✅ manejo de excepciones (`EXCEPTION WHEN OTHERS THEN ROLLBACK`) |
+| 2 | `sp_anular_venta` | `PROCEDURE` | IN: id_venta; **INOUT**: ok, mensaje | `POST /api/ventas/:id/anular` | ✅ Transacción explícita (`COMMIT`/`ROLLBACK`), restaura stock |
+| 3 | `sp_crear_cliente` | `FUNCTION` | IN: nombre, apellido, nit, email, teléfono | `POST /api/clientes` | Retorna `id_cliente` generado, maneja `unique_violation` |
+| 4 | `sp_desactivar_producto` | `FUNCTION` | IN: id_producto | `DELETE /api/productos/:id` | Soft-delete con validación de existencia |
+| 5 | `sp_ajustar_stock` | `FUNCTION` | IN: id_producto, cantidad_nueva | `PUT /api/productos/:id/stock` | Retorna stock anterior y nuevo para auditoría |
+
+### ORM — Sequelize (≥3 operaciones CRUD)
+
+Configurado en `backend/src/orm.js`. Modelos definidos: `Categoria`, `Proveedor`, `Producto`, `Cliente`.
+
+| # | Operación ORM | Método Sequelize | Endpoint |
+|---|---------------|-----------------|---------|
+| 1 | Listar productos con JOIN | `Producto.findAll({ include: [Categoria, Proveedor] })` | `GET /api/productos` |
+| 2 | Crear producto | `Producto.create(data)` | `POST /api/productos` |
+| 3 | Listar clientes | `Cliente.findAll()` | `GET /api/clientes` |
+| 4 | Actualizar cliente | `Cliente.update(data, { where })` | `PUT /api/clientes/:id` |
+
+## Verificación en pgAdmin4
+
+### Ver los 5 roles del DBMS
 
 ```sql
 SELECT rolname
 FROM pg_roles
-WHERE rolname IN ('rol_admin', 'rol_gerente', 'rol_vendedor', 'rol_bodega', 'rol_auditor')
+WHERE rolname IN ('rol_admin','rol_gerente','rol_vendedor','rol_bodega','rol_auditor')
 ORDER BY rolname;
 ```
 
-Ver permisos por tabla:
+### Ver permisos por tabla
 
 ```sql
 SELECT grantee, table_name, privilege_type
 FROM information_schema.role_table_grants
 WHERE table_schema = 'public'
-  AND grantee IN ('rol_admin', 'rol_gerente', 'rol_vendedor', 'rol_bodega', 'rol_auditor')
+  AND grantee IN ('rol_admin','rol_gerente','rol_vendedor','rol_bodega','rol_auditor')
 ORDER BY grantee, table_name, privilege_type;
 ```
 
-Ver permisos de secuencias:
+### Ver los 5 stored procedures
 
 ```sql
-SELECT grantee, object_name AS sequence_name, privilege_type
-FROM information_schema.role_usage_grants
-WHERE object_schema = 'public'
-  AND object_type = 'SEQUENCE'
-  AND grantee IN ('rol_admin', 'rol_gerente', 'rol_vendedor', 'rol_bodega', 'rol_auditor')
-ORDER BY grantee, sequence_name, privilege_type;
+SELECT routine_name, routine_type
+FROM information_schema.routines
+WHERE routine_schema = 'public'
+  AND routine_name IN ('sp_registrar_venta','sp_anular_venta','sp_crear_cliente','sp_desactivar_producto','sp_ajustar_stock')
+ORDER BY routine_name;
 ```
 
-Probar permisos del auditor: debe permitir lectura y bloquear escritura.
+### Probar sp_registrar_venta directamente
+
+```sql
+CALL sp_registrar_venta(1, 1, 'efectivo', 1, 2, NULL::integer, NULL::text);
+```
+
+### Probar sp_ajustar_stock directamente
+
+```sql
+SELECT * FROM sp_ajustar_stock(1, 50);
+```
+
+### Probar sp_anular_venta directamente
+
+```sql
+CALL sp_anular_venta(1, NULL::integer, NULL::text);
+```
+
+### Probar permisos del auditor
 
 ```sql
 SET ROLE rol_auditor;
 SELECT * FROM producto LIMIT 5;
-INSERT INTO categoria (nombre, descripcion) VALUES ('No permitido auditor', 'Debe fallar');
+INSERT INTO categoria (nombre, descripcion) VALUES ('Bloqueado', 'Debe fallar');
 RESET ROLE;
 ```
 
-Probar permisos de bodega: debe permitir producto y bloquear clientes.
+### Probar permisos de bodega
 
 ```sql
 SET ROLE rol_bodega;
 UPDATE producto SET stock = stock + 1 WHERE id_producto = 1;
 SELECT * FROM vista_stock_bajo;
-SELECT * FROM cliente LIMIT 5;
+SELECT * FROM cliente LIMIT 5;  -- Debe fallar
 RESET ROLE;
 ```
 
-La ultima consulta de clientes debe fallar para `rol_bodega`.
-
-Probar permisos de vendedor: debe registrar venta y no administrar productos completos.
-
-```sql
-SET ROLE rol_vendedor;
-SELECT id_producto, nombre, stock FROM producto LIMIT 5;
-UPDATE producto SET precio_venta = precio_venta + 1 WHERE id_producto = 1;
-RESET ROLE;
-```
-
-El `UPDATE` de `precio_venta` debe fallar porque vendedor solo tiene `UPDATE (stock)` sobre `producto`.
-
-## Pruebas de rutas con curl
-
-Login como vendedor y guardar cookies:
+## Pruebas rápidas con curl
 
 ```bash
-curl -i -c cookies.txt -H "Content-Type: application/json" -d "{\"username\":\"vendedor_p3\",\"password\":\"secret123\"}" http://localhost:3000/login
-```
+# Login como vendedor
+curl -i -c cookies.txt -H "Content-Type: application/json" \
+     -d '{"username":"vendedor_p3","password":"secret123"}' \
+     http://localhost:3000/api/auth/login
 
-Ruta permitida para vendedor:
-
-```bash
+# Ruta permitida
 curl -i -b cookies.txt http://localhost:3000/api/productos
+
+# Ruta bloqueada (403)
+curl -i -b cookies.txt -X POST -H "Content-Type: application/json" \
+     -d '{"nombre":"Bloqueado","descripcion":"Test","precio_compra":1,"precio_venta":2,"stock":1,"stock_minimo":1,"id_categoria":1,"id_proveedor":1}' \
+     http://localhost:3000/api/productos
+
+# Anular venta (solo admin/gerente)
+curl -i -b cookies.txt -X POST http://localhost:3000/api/ventas/1/anular
+
+# Ajustar stock
+curl -i -b cookies.txt -X PUT -H "Content-Type: application/json" \
+     -d '{"cantidad_nueva":100}' \
+     http://localhost:3000/api/productos/1/stock
+
+# Logout
+curl -i -b cookies.txt -X POST http://localhost:3000/api/auth/logout
 ```
 
-Ruta bloqueada para vendedor:
-
-```bash
-curl -i -b cookies.txt -X POST -H "Content-Type: application/json" -d "{\"nombre\":\"Producto bloqueado\",\"descripcion\":\"Prueba\",\"precio_compra\":1,\"precio_venta\":2,\"stock\":1,\"stock_minimo\":1,\"id_categoria\":1,\"id_proveedor\":1}" http://localhost:3000/api/productos
-```
-
-Debe responder `403 No tiene permisos para esta accion.`
-
-Logout:
-
-```bash
-curl -i -b cookies.txt -X POST http://localhost:3000/logout
-```
-
-## Capturas sugeridas para la entrega
-
-- pgAdmin4 mostrando la consulta de los cinco roles.
-- pgAdmin4 mostrando `role_table_grants` con permisos por tabla.
-- pgAdmin4 mostrando una prueba permitida y una bloqueada con `SET ROLE`.
-- Pantalla de login con los usuarios de prueba.
-- UI con `admin_p3`: todas las pestanas visibles.
-- UI con `vendedor_p3`: ventas visible, administracion de productos oculta.
-- UI con `bodega_p3`: productos editable y clientes/ventas ocultos.
-- UI con `auditor_p3`: solo reportes visibles.
-- Terminal con `docker compose up --build` levantando los tres servicios.
-- Terminal o Postman/curl con una ruta permitida `200` y una bloqueada `403`.
-
-## Como demostrar la rubrica
-
-1. **5 roles en DBMS**: abrir `database/03_roles_permisos.sql` y ejecutar la query de `pg_roles`.
-2. **Permisos granulares**: mostrar `GRANT`/`REVOKE` en `database/03_roles_permisos.sql` y la query de `role_table_grants`.
-3. **Esquema documentado**: usar la matriz de roles de este README.
-4. **Login/logout con sesion**: probar `/login`, `/me` y `/logout`, o iniciar/cerrar sesion desde la UI.
-5. **Usuario por rol**: mostrar `database/02_usuarios_prueba.sql` y entrar con cada usuario.
-6. **Rutas protegidas**: probar con curl una ruta permitida y una bloqueada.
-7. **Vistas/botones protegidos**: entrar con distintos usuarios y capturar que cambian las pestanas y botones disponibles.
-
-## Estructura principal
+## Estructura del proyecto
 
 ```text
 Proyecto2BDDinventarioventas/
-|-- backend/
-|   |-- Dockerfile
-|   |-- package.json
-|   `-- src/
-|       |-- db.js
-|       `-- server.js
-|-- database/
-|   |-- 01_schema.sql
-|   |-- 02_seed.sql
-|   |-- 02_usuarios_prueba.sql
-|   `-- 03_roles_permisos.sql
-|-- frontend/
-|   |-- Dockerfile
-|   |-- nginx.conf
-|   `-- src/
-|       |-- app.js
-|       |-- index.html
-|       `-- styles.css
-|-- docker-compose.yml
-|-- .env.example
-`-- README.md
+├── backend/
+│   ├── Dockerfile
+│   ├── package.json
+│   └── src/
+│       ├── db.js          ← pool pg (raw SQL y CALL a procedures)
+│       ├── orm.js         ← Sequelize + modelos ORM (NUEVO)
+│       └── server.js      ← API REST con ORM y SPs integrados
+├── database/
+│   ├── 01_schema.sql      ← tablas, índices y vistas
+│   ├── 02_seed.sql        ← datos de prueba (25 registros/tabla)
+│   ├── 02_usuarios_prueba.sql ← usuarios funcionales por rol
+│   ├── 03_roles_permisos.sql  ← CREATE ROLE, GRANT, REVOKE
+│   └── 04_stored_procedures.sql ← 5 stored procedures (NUEVO)
+├── frontend/
+│   ├── Dockerfile
+│   ├── nginx.conf
+│   └── src/
+│       ├── app.js
+│       ├── index.html
+│       └── styles.css
+├── docker-compose.yml
+├── .env.example
+└── README.md
 ```
