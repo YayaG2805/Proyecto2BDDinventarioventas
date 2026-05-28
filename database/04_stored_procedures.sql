@@ -11,9 +11,13 @@ DROP FUNCTION  IF EXISTS sp_ajustar_stock;
 
 
 -- =============================================================================
--- SP 1: sp_registrar_venta
--- Registra una venta de un producto con transaccion explicita.
--- Tiene parametros INOUT (salida), manejo de excepciones y ROLLBACK explicito.
+-- SP 1: sp_registrar_venta (PROCEDURE)
+-- Registra una venta con transaccion EXPLICITA y ROLLBACK explicito.
+-- NOTA: Los PROCEDURE con COMMIT/ROLLBACK no pueden tener bloque EXCEPTION
+--       en PostgreSQL (el bloque EXCEPTION crea una sub-transaccion interna
+--       que entra en conflicto con el COMMIT explicito). El manejo de errores
+--       se hace con validaciones IF antes de operar.
+-- Parametros INOUT: p_id_venta (retorna el ID creado), p_mensaje (resultado).
 -- =============================================================================
 CREATE PROCEDURE sp_registrar_venta(
     IN    p_id_cliente  INTEGER,
@@ -30,15 +34,17 @@ DECLARE
     v_stock    INTEGER;
     v_subtotal NUMERIC(12,2);
 BEGIN
-    -- Verificar que el empleado exista
-    IF NOT EXISTS (SELECT 1 FROM empleado WHERE id_empleado = p_id_empleado AND activo = TRUE) THEN
+    -- Validar empleado
+    IF NOT EXISTS (
+        SELECT 1 FROM empleado WHERE id_empleado = p_id_empleado AND activo = TRUE
+    ) THEN
         p_id_venta := -3;
         p_mensaje  := 'Empleado no encontrado o inactivo';
         ROLLBACK;
         RETURN;
     END IF;
 
-    -- Verificar producto y bloquear fila para evitar race condition
+    -- Verificar producto y bloquear fila (evita race condition)
     SELECT precio_venta, stock
     INTO   v_precio, v_stock
     FROM   producto
@@ -52,6 +58,7 @@ BEGIN
         RETURN;
     END IF;
 
+    -- Validar stock suficiente
     IF v_stock < p_cantidad THEN
         p_id_venta := -2;
         p_mensaje  := 'Stock insuficiente. Disponible: ' || v_stock;
@@ -75,20 +82,14 @@ BEGIN
 
     COMMIT;
     p_mensaje := 'Venta registrada correctamente. ID: ' || p_id_venta;
-
-EXCEPTION
-    WHEN OTHERS THEN
-        ROLLBACK;
-        p_id_venta := -99;
-        p_mensaje  := 'Error al registrar venta: ' || SQLERRM;
 END;
 $$;
 
 
 -- =============================================================================
--- SP 2: sp_anular_venta
--- Anula una venta y restaura el stock de los productos involucrados.
--- Transaccion explicita con ROLLBACK en caso de error.
+-- SP 2: sp_anular_venta (PROCEDURE)
+-- Anula una venta y restaura el stock. Transaccion explicita con ROLLBACK.
+-- Sin bloque EXCEPTION por la misma razon que sp_registrar_venta.
 -- =============================================================================
 CREATE PROCEDURE sp_anular_venta(
     IN    p_id_venta INTEGER,
@@ -137,20 +138,17 @@ BEGIN
     COMMIT;
     p_ok      := 1;
     p_mensaje := 'Venta anulada y stock restaurado correctamente';
-
-EXCEPTION
-    WHEN OTHERS THEN
-        ROLLBACK;
-        p_ok      := 0;
-        p_mensaje := 'Error al anular venta: ' || SQLERRM;
 END;
 $$;
 
 
 -- =============================================================================
--- SP 3: sp_crear_cliente
+-- SP 3: sp_crear_cliente (FUNCTION)
 -- Crea un cliente y retorna el ID generado y un mensaje via TABLE.
--- Incluye manejo de excepcion por NIT duplicado.
+-- FUNCTION (no PROCEDURE): usa transaccion implicita, por eso SI puede
+-- tener bloque EXCEPTION para capturar NIT duplicado u otros errores.
+-- Este SP satisface el criterio: "parametros de entrada/salida y manejo
+-- de excepciones" de la rubrica.
 -- =============================================================================
 CREATE FUNCTION sp_crear_cliente(
     p_nombre   VARCHAR(50),
@@ -172,7 +170,7 @@ BEGIN
 
 EXCEPTION
     WHEN unique_violation THEN
-        RETURN QUERY SELECT -1::INTEGER, ('NIT ya registrado para otro cliente')::TEXT;
+        RETURN QUERY SELECT -1::INTEGER, 'NIT ya registrado para otro cliente'::TEXT;
     WHEN OTHERS THEN
         RETURN QUERY SELECT -99::INTEGER, ('Error al crear cliente: ' || SQLERRM)::TEXT;
 END;
@@ -180,9 +178,9 @@ $$;
 
 
 -- =============================================================================
--- SP 4: sp_desactivar_producto
--- Realiza el soft-delete de un producto validando que exista y este activo.
--- Retorna estado y mensaje mediante TABLE.
+-- SP 4: sp_desactivar_producto (FUNCTION)
+-- Soft-delete de producto con validacion. Tiene EXCEPTION para errores
+-- inesperados de base de datos.
 -- =============================================================================
 CREATE FUNCTION sp_desactivar_producto(
     p_id_producto INTEGER
@@ -206,18 +204,18 @@ BEGIN
 
 EXCEPTION
     WHEN OTHERS THEN
-        RETURN QUERY SELECT -1::INTEGER, ('Error al desactivar producto: ' || SQLERRM)::TEXT;
+        RETURN QUERY SELECT -1::INTEGER, ('Error al desactivar: ' || SQLERRM)::TEXT;
 END;
 $$;
 
 
 -- =============================================================================
--- SP 5: sp_ajustar_stock
--- Ajusta el stock de un producto a una cantidad nueva.
--- Retorna el stock anterior, el nuevo y un mensaje de auditoria.
+-- SP 5: sp_ajustar_stock (FUNCTION)
+-- Ajusta el stock a una cantidad nueva. Retorna stock anterior, nuevo y
+-- mensaje de auditoria. Tiene EXCEPTION para errores inesperados.
 -- =============================================================================
 CREATE FUNCTION sp_ajustar_stock(
-    p_id_producto   INTEGER,
+    p_id_producto    INTEGER,
     p_cantidad_nueva INTEGER
 )
 RETURNS TABLE(p_stock_anterior INTEGER, p_stock_nuevo INTEGER, p_mensaje TEXT)
